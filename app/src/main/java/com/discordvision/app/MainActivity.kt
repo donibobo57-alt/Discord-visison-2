@@ -22,6 +22,52 @@ class MainActivity : Activity() {
     private lateinit var content: LinearLayout
     private var currentPage = "Accueil"
 
+    private var voiceDashboard: VoiceDashboardView? = null
+
+    private val consentRepository = VoiceConsentRepository()
+    private val consentManager = VoiceConsentManager(consentRepository)
+    private val consentPolicy = VoiceConsentPolicy(
+        consentManager = consentManager,
+        requireTrackedMember = true
+    )
+    private val terminalBuffer = VoiceTerminalBuffer(
+        consentPolicy = consentPolicy,
+        maxEvents = 100
+    )
+    private val eventStore = VoiceEventStore()
+
+    private val trackingController by lazy {
+        VoiceTrackingController(
+            eventStore = eventStore,
+            isMemberTracked = { memberId ->
+                TrackedMemberStore.isTracked(memberId)
+            },
+            onEvent = { event ->
+                val accepted = terminalBuffer.add(event)
+                if (!accepted) return@VoiceTrackingController
+
+                val line = "${event.memberName} → ${event.channelName}"
+                events.add(line)
+
+                runOnUiThread {
+                    voiceDashboard?.addVoiceEvent(event)
+                    if (currentPage != "Voice Tracker") {
+                        showPage(currentPage)
+                    }
+                }
+            },
+            onStatus = { status ->
+                events.add(status)
+                runOnUiThread {
+                    voiceDashboard?.updateStatus(status)
+                    if (currentPage != "Voice Tracker") {
+                        showPage(currentPage)
+                    }
+                }
+            }
+        )
+    }
+
     private val events = mutableListOf(
         "Interface démarrée",
         "Mode aperçu activé"
@@ -29,9 +75,17 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
         window.statusBarColor = bg
         window.navigationBarColor = bg
+
         showPage("Accueil")
+    }
+
+    override fun onDestroy() {
+        trackingController.stop()
+        voiceDashboard = null
+        super.onDestroy()
     }
 
     private fun dp(value: Int): Int =
@@ -72,6 +126,7 @@ class MainActivity : Activity() {
 
     private fun showPage(page: String) {
         currentPage = page
+        voiceDashboard = null
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -88,23 +143,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
         }
 
-        brand.addView(
-            makeText("DISCORD VISION", 20f, accent, true)
-        )
-        brand.addView(
-            makeText("Centre de contrôle", 12f, muted)
-        )
+        brand.addView(makeText("DISCORD VISION", 20f, accent, true))
+        brand.addView(makeText("Centre de contrôle", 12f, muted))
 
-        header.addView(
-            brand,
-            LinearLayout.LayoutParams(0, -2, 1f)
-        )
-
-        header.addView(
-            makeButton("Accueil") {
-                showPage("Accueil")
-            }
-        )
+        header.addView(brand, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(makeButton("Accueil") { showPage("Accueil") })
 
         root.addView(header)
 
@@ -116,11 +159,7 @@ class MainActivity : Activity() {
         }
 
         scroll.addView(content)
-
-        root.addView(
-            scroll,
-            LinearLayout.LayoutParams(-1, 0, 1f)
-        )
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
         buildPage(page)
         addTerminal(root)
@@ -143,8 +182,8 @@ class MainActivity : Activity() {
 
         val params = LinearLayout.LayoutParams(-1, -2)
         params.bottomMargin = dp(10)
-        content.addView(box, params)
 
+        content.addView(box, params)
         return box
     }
 
@@ -154,9 +193,7 @@ class MainActivity : Activity() {
         destination: String
     ) {
         makeCard(title, description).addView(
-            makeButton("Ouvrir →") {
-                showPage(destination)
-            }
+            makeButton("Ouvrir →") { showPage(destination) }
         )
     }
 
@@ -174,23 +211,17 @@ class MainActivity : Activity() {
 
             "Settings" -> {
                 pageTitle("Settings", "Configuration de l'application")
-
-                addNavigation(
-                    "Connexion Discord",
-                    "Configurer ton compte Discord",
-                    "Connexion Discord"
-                )
-
+                addNavigation("Connexion du bot Discord", "Configurer un bot officiel Discord", "Connexion Discord")
                 makeCard("Apparence", "Thème sombre et accent turquoise.")
-                makeCard("Confidentialité", "Le token du compte doit rester secret.")
+                makeCard("Confidentialité", "Les événements vocaux doivent être limités aux membres ayant accepté le suivi.")
+                makeCard("Sécurité", "Ne partage jamais le token du bot.")
             }
 
             "Connexion Discord" -> {
-                pageTitle("Connexion Discord", "Authentification de ton compte")
-
+                pageTitle("Connexion Discord", "Authentification du bot officiel")
                 content.addView(
-                    AccountLoginView(this) {
-                        events.add("Compte authentifié")
+                    BotLoginView(this) {
+                        events.add("Bot Discord connecté")
                         showPage("Accueil")
                     },
                     LinearLayout.LayoutParams(-1, -2)
@@ -199,23 +230,32 @@ class MainActivity : Activity() {
 
             "Voice" -> {
                 pageTitle("Voice", "Espace vocal")
+                addNavigation("Voice Tracker", "Tableau de bord des événements vocaux", "Voice Tracker")
+                addNavigation("Tracked Members", "Gestion des membres ayant accepté", "Tracked Members")
+                addNavigation("Voice History", "Historique des événements autorisés", "Voice History")
+            }
 
-                addNavigation("Voice Tracker", "Événements vocaux", "Voice Tracker")
-                addNavigation("Tracked Members", "Membres suivis", "Tracked Members")
-                addNavigation("Voice History", "Historique vocal", "Voice History")
+            "Voice Tracker" -> {
+                pageTitle("Voice Tracker", "Tableau de bord vocal")
+
+                val dashboard = VoiceDashboardView(this).also {
+                    voiceDashboard = it
+                }
+
+                content.addView(dashboard, LinearLayout.LayoutParams(-1, dp(520)))
+                dashboard.renderBuffer(terminalBuffer)
+                dashboard.updateStatus(events.lastOrNull() ?: "En attente de connexion")
             }
 
             "Messages" -> {
                 pageTitle("Messages", "Événements accessibles")
-
                 addNavigation("Message Tracker", "Suivi des événements", "Message Tracker")
                 addNavigation("Message Events", "Journal des événements", "Message Events")
             }
 
             "Trackers" -> {
                 pageTitle("Trackers", "Gestion des suivis")
-
-                addNavigation("Tracked Members", "Membres suivis", "Tracked Members")
+                addNavigation("Tracked Members", "Membres suivis avec leur accord", "Tracked Members")
                 addNavigation("Voice Tracker", "Module vocal", "Voice Tracker")
                 addNavigation("Message Tracker", "Module messages", "Message Tracker")
             }
@@ -240,7 +280,6 @@ class MainActivity : Activity() {
         }
 
         shell.addView(makeText("TERMINAL • APERÇU", 12f, accent, true))
-
         events.takeLast(3).forEach {
             shell.addView(makeText("› $it", 10f, muted))
         }
